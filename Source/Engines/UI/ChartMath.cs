@@ -10,6 +10,9 @@ namespace RealFuels
     public static class ChartMath
     {
         private const int CurvePoints = 100;
+        private const float LogSurvivalOffset = 0.0001f;
+        internal const float MinSimulationPercentage = 0.1f;
+        internal const float MaxSimulationPercentage = 99.9f;
 
         /// <summary>
         /// Upper bound for survival-time solving. Deliberately independent of any chart's
@@ -322,9 +325,9 @@ namespace RealFuels
         {
             if (useLogScale)
             {
-                float logProb = Mathf.Log10(survivalProb + 0.0001f);
-                float logMax = Mathf.Log10(1f + 0.0001f);
-                float logMin = Mathf.Log10(yAxisMin + 0.0001f);
+                float logProb = Mathf.Log10(survivalProb + LogSurvivalOffset);
+                float logMax = Mathf.Log10(1f + LogSurvivalOffset);
+                float logMin = Mathf.Log10(yAxisMin + LogSurvivalOffset);
                 float normalizedLog = (logProb - logMin) / (logMax - logMin);
                 return plotY + plotHeight - (normalizedLog * plotHeight);
             }
@@ -333,6 +336,23 @@ namespace RealFuels
                 float normalizedSurvival = (survivalProb - yAxisMin) / (1f - yAxisMin);
                 return plotY + plotHeight - (normalizedSurvival * plotHeight);
             }
+        }
+
+        /// <summary>
+        /// Convert a y-position on the chart back to a survival probability.
+        /// </summary>
+        public static float YPositionToSurvivalProb(float yPos, float yAxisMin, float plotY, float plotHeight, bool useLogScale)
+        {
+            float normalizedY = Mathf.Clamp01(1f - (yPos - plotY) / plotHeight);
+            if (useLogScale)
+            {
+                float logMin = Mathf.Log10(yAxisMin + LogSurvivalOffset);
+                float logMax = Mathf.Log10(1f + LogSurvivalOffset);
+                float logProb = Mathf.Lerp(logMin, logMax, normalizedY);
+                return Mathf.Clamp01(Mathf.Pow(10f, logProb) - LogSurvivalOffset);
+            }
+
+            return Mathf.Lerp(yAxisMin, 1f, normalizedY);
         }
 
         #endregion

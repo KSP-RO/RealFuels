@@ -13,6 +13,8 @@ namespace RealFuels
         private readonly ModuleEngineConfigsBase _module;
         private readonly EngineConfigTextures _textures;
 
+        internal SimulationPreview Preview { get; set; }
+
         public EngineConfigInfoPanel(ModuleEngineConfigsBase module)
         {
             _module = module;
@@ -50,8 +52,8 @@ namespace RealFuels
                 ratedBurnTime,
                 cycleReliabilityStart, cycleReliabilityEnd, cycleReliabilityCurrent,
                 ignitionReliabilityStart, ignitionReliabilityEnd, ignitionReliabilityCurrent,
-                hasCurrentData, cycleCurve, clusterSize, sliderTime, includeIgnition,
-                sliderModeIsPercentage, sliderPercentage);
+                hasCurrentData, cycleCurve, clusterSize, Preview.BurnTime ?? sliderTime, includeIgnition,
+                sliderModeIsPercentage, Preview.SurvivalPercentage ?? sliderPercentage);
 
             // Right: simulation controls (mode toggle, sliders, data & cluster inputs)
             DrawSimulationControls(rightRect.x, rightRect.width, rect.y + 4f,
@@ -325,13 +327,14 @@ namespace RealFuels
                 if (GUI.GetNameOfFocusedControl() != "sliderPercentageInput")
                     sliderPercentageInput = $"{sliderPercentage:F1}";
                 GUI.SetNextControlName("sliderPercentageInput");
-                string newPct = GUI.TextField(new Rect(col2X + pctLabelW + 4, yPos, pctFieldW, btnH), sliderPercentageInput, 6, inputStyle);
+                string newPct = DrawSimulationInput(new Rect(col2X + pctLabelW + 4, yPos, pctFieldW, btnH),
+                    sliderPercentageInput, 6, inputStyle, Preview.SurvivalPercentage?.ToString("F1"));
                 if (newPct != sliderPercentageInput)
                 {
                     sliderPercentageInput = newPct;
                     if (GUI.GetNameOfFocusedControl() == "sliderPercentageInput" &&
                         float.TryParse(sliderPercentageInput, out float ip))
-                        sliderPercentage = Mathf.Clamp(ip, 0.1f, 99.9f);
+                        sliderPercentage = Mathf.Clamp(ip, ChartMath.MinSimulationPercentage, ChartMath.MaxSimulationPercentage);
                 }
             }
             else
@@ -345,7 +348,9 @@ namespace RealFuels
                 if (GUI.GetNameOfFocusedControl() != "sliderTimeInput")
                     sliderTimeInput = FormatTimeForInput(sliderTime, minSecMode);
                 GUI.SetNextControlName("sliderTimeInput");
-                string newTime = GUI.TextField(new Rect(col2X + timeLabelW + 4, yPos, timeFieldW, btnH), sliderTimeInput, 8, inputStyle);
+                string previewTime = Preview.BurnTime.HasValue ? FormatTimeForInput(Preview.BurnTime.Value, minSecMode) : null;
+                string newTime = DrawSimulationInput(new Rect(col2X + timeLabelW + 4, yPos, timeFieldW, btnH),
+                    sliderTimeInput, 8, inputStyle, previewTime);
                 if (newTime != sliderTimeInput)
                 {
                     sliderTimeInput = newTime;
@@ -381,7 +386,8 @@ namespace RealFuels
                 }
 
                 GUI.SetNextControlName("dataValueInput");
-                string newData = GUI.TextField(new Rect(col2X + dataLabelW + 4, yPos, dataFieldW, btnH), dataValueInput, 6, inputStyle);
+                string newData = DrawSimulationInput(new Rect(col2X + dataLabelW + 4, yPos, dataFieldW, btnH),
+                    dataValueInput, 6, inputStyle, Preview.DataUnits?.ToString("F0"));
                 if (newData != dataValueInput)
                 {
                     dataValueInput = newData;
@@ -425,11 +431,11 @@ namespace RealFuels
 
                 float newSliderVal = GUI.HorizontalSlider(
                     new Rect(sliderX, yPos, sliderTrackW, lbH),
-                    simulatedDataValue, 0f, maxDataValue,
+                    Preview.DataUnits ?? simulatedDataValue, 0f, maxDataValue,
                     sliderStyle,
                     thumbStyle);
 
-                if (!Mathf.Approximately(newSliderVal, simulatedDataValue))
+                if (!Preview.DataUnits.HasValue && !Mathf.Approximately(newSliderVal, simulatedDataValue))
                 {
                     simulatedDataValue = newSliderVal;
                     useSimulatedData   = (hasRealData  && Mathf.Abs(simulatedDataValue - realCurrentData) > 0.1f)
@@ -502,6 +508,20 @@ namespace RealFuels
                     }
                 }
             }
+        }
+
+        private static string DrawSimulationInput(Rect rect, string input, int maxLength, GUIStyle style, string preview)
+        {
+            if (preview == null)
+                return GUI.TextField(rect, input, maxLength, style);
+
+            // Keep the text editor's buffer and focus while drawing the preview over its field.
+            Color previousColor = GUI.color;
+            GUI.color = Color.clear;
+            string editedInput = GUI.TextField(rect, input, maxLength, style);
+            GUI.color = previousColor;
+            style.Draw(rect, new GUIContent(preview), false, false, false, false);
+            return editedInput;
         }
 
         #endregion

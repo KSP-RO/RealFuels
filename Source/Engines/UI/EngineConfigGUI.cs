@@ -158,17 +158,24 @@ namespace RealFuels
         public void OnGUI()
         {
             if (!_module.compatible || !_module.isMaster || !HighLogic.LoadedSceneIsEditor || EditorLogic.fetch == null)
+            {
+                _chart?.ClearHoverPlot();
                 return;
+            }
 
             bool inPartsEditor = EditorLogic.fetch.editorScreen == EditorScreen.Parts;
             if (!(_module.showRFGUI && inPartsEditor))
             {
+                _chart?.ClearHoverPlot();
                 EditorUnlock();
                 return;
             }
 
             if (inPartsEditor && _module.part.symmetryCounterparts.FirstOrDefault(p => p.persistentId < _module.part.persistentId) is Part)
+            {
+                _chart?.ClearHoverPlot();
                 return;
+            }
 
             // Load saved settings (column visibility, window position, view flags) on the
             // first OnGUI call.  Must run before any static state is read below.
@@ -194,6 +201,7 @@ namespace RealFuels
 
             if (contentChanged)
             {
+                _chart?.ClearHoverPlot();
                 float savedX = guiWindowRect.x;
                 float savedY = guiWindowRect.y;
                 float savedWidth = guiWindowRect.width;
@@ -390,6 +398,7 @@ namespace RealFuels
             // Close button — fixed size (single glyph, no text scale needed)
             if (GUILayout.Button("✕", EngineConfigStyles.CloseButton, GUILayout.Width(25)))
             {
+                _chart?.ClearHoverPlot();
                 SaveSettings();
                 _module.CloseWindow();
                 return;
@@ -399,30 +408,36 @@ namespace RealFuels
             GUILayout.Space(7);
             DrawConfigSelectors(_module.FilteredDisplayConfigs(false));
 
+            bool hasChart = CanShowChart(_module.config);
+            if (!showChartPanel || !hasChart)
+                _chart?.ClearHoverPlot();
+
+            if (hasChart && (showSimPanel || showChartPanel))
+            {
+                Chart.UseLogScaleX           = useLogScaleX;
+                Chart.UseLogScaleY           = useLogScaleY;
+                Chart.UseSimulatedData       = useSimulatedData;
+                Chart.SimulatedDataValue     = simulatedDataValue;
+                Chart.ClusterSize            = clusterSize;
+                Chart.ClusterSizeInput       = clusterSizeInput;
+                Chart.DataValueInput         = dataValueInput;
+                Chart.SliderTimeInput        = sliderTimeInput;
+                Chart.IncludeIgnition        = includeIgnition;
+                Chart.SliderModeIsPercentage = sliderModeIsPercentage;
+                Chart.SliderPercentage       = sliderPercentage;
+                Chart.SliderPercentageInput  = sliderPercentageInput;
+                EngineConfigChart.ShowTimeAsMinSec = _showTimeAsMinSec;
+
+                bool chartCanReceiveHover = showChartPanel && !(showColumnMenu && columnMenuRect.Contains(mousePos));
+                Chart.UpdateHoverPreview(chartCanReceiveHover ? _module.config : null);
+            }
+
             // ── Panel 2: Simulation panel (reliability stats + simulation controls) ──
             if (showSimPanel)
             {
-                bool hasChart = CanShowChart(_module.config);
                 if (hasChart)
                 {
                     GUILayout.Space(6);
-
-                    // Push current state into the chart object before drawing
-                    Chart.UseLogScaleX          = useLogScaleX;
-                    Chart.UseLogScaleY          = useLogScaleY;
-                    Chart.UseSimulatedData      = useSimulatedData;
-                    Chart.SimulatedDataValue    = simulatedDataValue;
-                    Chart.ClusterSize           = clusterSize;
-                    Chart.ClusterSizeInput      = clusterSizeInput;
-                    Chart.DataValueInput        = dataValueInput;
-                    Chart.SliderTimeInput       = sliderTimeInput;
-                    Chart.IncludeIgnition       = includeIgnition;
-                    Chart.SliderModeIsPercentage = sliderModeIsPercentage;
-                    Chart.SliderPercentage      = sliderPercentage;
-                    Chart.SliderPercentageInput = sliderPercentageInput;
-
-                    // Inform the info panel about the active time format (item 9).
-                    EngineConfigChart.ShowTimeAsMinSec = _showTimeAsMinSec;
 
                     // Panel height: start offset (4px) + DU content (132×s) + bottom margin (8px).
                     // DU section ends at ignY(108s) + ignH(24s) = 132s from its start y.
@@ -471,37 +486,9 @@ namespace RealFuels
             {
                 GUILayout.Space(6);
 
-                Chart.UseLogScaleX          = useLogScaleX;
-                Chart.UseLogScaleY          = useLogScaleY;
-                Chart.UseSimulatedData      = useSimulatedData;
-                Chart.SimulatedDataValue    = simulatedDataValue;
-                Chart.ClusterSize           = clusterSize;
-                Chart.ClusterSizeInput      = clusterSizeInput;
-                Chart.DataValueInput        = dataValueInput;
-                Chart.SliderTimeInput       = sliderTimeInput;
-                Chart.IncludeIgnition       = includeIgnition;
-                Chart.SliderModeIsPercentage = sliderModeIsPercentage;
-                Chart.SliderPercentage      = sliderPercentage;
-                Chart.SliderPercentageInput = sliderPercentageInput;
-
-                EngineConfigChart.ShowTimeAsMinSec = _showTimeAsMinSec;
-
                 // Chart only — info panel hidden (full-width chart)
                 Chart.Draw(_module.config, guiWindowRect.width - 10, 375, ref sliderTime,
                            showChartArea: true, showInfoArea: false);
-
-                useLogScaleX           = Chart.UseLogScaleX;
-                useLogScaleY           = Chart.UseLogScaleY;
-                useSimulatedData       = Chart.UseSimulatedData;
-                simulatedDataValue     = Chart.SimulatedDataValue;
-                clusterSize            = Chart.ClusterSize;
-                clusterSizeInput       = Chart.ClusterSizeInput;
-                dataValueInput         = Chart.DataValueInput;
-                sliderTimeInput        = Chart.SliderTimeInput;
-                includeIgnition        = Chart.IncludeIgnition;
-                sliderModeIsPercentage = Chart.SliderModeIsPercentage;
-                sliderPercentage       = Chart.SliderPercentage;
-                sliderPercentageInput  = Chart.SliderPercentageInput;
 
                 GUILayout.Space(6);
             }

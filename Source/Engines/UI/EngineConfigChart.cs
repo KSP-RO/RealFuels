@@ -3,6 +3,20 @@ using UnityEngine;
 
 namespace RealFuels
 {
+    internal readonly struct SimulationPreview
+    {
+        public readonly float? BurnTime;
+        public readonly float? SurvivalPercentage;
+        public readonly float? DataUnits;
+
+        public SimulationPreview(float? burnTime = null, float? survivalPercentage = null, float? dataUnits = null)
+        {
+            BurnTime = burnTime;
+            SurvivalPercentage = survivalPercentage;
+            DataUnits = dataUnits;
+        }
+    }
+
     /// <summary>
     /// Handles all chart rendering for engine configuration failure probability visualization.
     /// Displays survival probability curves based on TestFlight data.
@@ -16,6 +30,14 @@ namespace RealFuels
         private bool _useLogScaleX = false;
         private bool _useLogScaleY = false;
         private bool _useHeatmapMode = false; // Toggle between line chart and heatmap
+
+        // The simulation panel draws before the chart, so use the last painted plot bounds.
+        private ConfigNode _plotConfig;
+        private Rect _plotArea;
+        private float _plotMaxTime;
+        private float _plotMaxData;
+        private float _plotMinSurvival;
+        private SimulationPreview _hoverPreview;
 
         // Heatmap cache to avoid regenerating every frame
         private Texture2D _cachedHeatmap = null;
@@ -70,6 +92,46 @@ namespace RealFuels
             _textures = EngineConfigTextures.Instance;
         }
 
+        internal void ClearHoverPlot()
+        {
+            _plotConfig = null;
+            _hoverPreview = default;
+        }
+
+        internal void UpdateHoverPreview(ConfigNode config)
+        {
+            _hoverPreview = default;
+            if (Event.current.type != EventType.Repaint || config == null || config != _plotConfig ||
+                !Application.isFocused || GUIUtility.hotControl != 0)
+                return;
+
+            Vector2 mouse = Event.current.mousePosition;
+            if (!_plotArea.Contains(mouse))
+                return;
+
+            if (_useHeatmapMode)
+            {
+                float x = (mouse.x - _plotArea.x) / _plotArea.width;
+                float data = (_plotArea.yMax - mouse.y) / _plotArea.height * _plotMaxData;
+                _hoverPreview = _sliderModeIsPercentage
+                    ? new SimulationPreview(survivalPercentage: Mathf.Lerp(
+                        ChartMath.MinSimulationPercentage, ChartMath.MaxSimulationPercentage, x), dataUnits: data)
+                    : new SimulationPreview(burnTime: x * _plotMaxTime, dataUnits: data);
+            }
+            else if (_sliderModeIsPercentage)
+            {
+                float survival = ChartMath.YPositionToSurvivalProb(
+                    mouse.y, _plotMinSurvival, _plotArea.y, _plotArea.height, _useLogScaleY);
+                _hoverPreview = new SimulationPreview(survivalPercentage: Mathf.Clamp(
+                    survival * 100f, ChartMath.MinSimulationPercentage, ChartMath.MaxSimulationPercentage));
+            }
+            else
+            {
+                _hoverPreview = new SimulationPreview(burnTime: ChartMath.XPositionToTime(
+                    mouse.x, _plotMaxTime, _plotArea.x, _plotArea.width, _useLogScaleX));
+            }
+        }
+
         /// <summary>
         /// Draws the failure probability chart and/or the info panel.
         /// <para>
@@ -83,6 +145,10 @@ namespace RealFuels
         public void Draw(ConfigNode configNode, float width, float height, ref float sliderTime,
                          bool showChartArea = true, bool showInfoArea = true)
         {
+            bool recordPlot = showChartArea && Event.current.type == EventType.Repaint;
+            if (recordPlot)
+                _plotConfig = null;
+
             _textures.EnsureInitialized();
             EngineConfigStyles.Initialize();
 
@@ -178,10 +244,11 @@ namespace RealFuels
             // Get current data
             float realCurrentData = TestFlightWrapper.GetCurrentFlightData(_module.part);
             float realMaxData = TestFlightWrapper.GetMaximumData(_module.part);
-            float currentDataValue = _useSimulatedData ? _simulatedDataValue : realCurrentData;
+            float currentDataValue = _hoverPreview.DataUnits ?? (_useSimulatedData ? _simulatedDataValue : realCurrentData);
             float maxDataValue = realMaxData > 0f ? realMaxData : 10000f;
             float dataPercentage = (maxDataValue > 0f) ? Mathf.Clamp01(currentDataValue / maxDataValue) : 0f;
-            bool hasCurrentData = (_useSimulatedData && currentDataValue >= 0f) || (realCurrentData >= 0f && realMaxData > 0f);
+            bool hasCurrentData = _hoverPreview.DataUnits.HasValue ||
+                (_useSimulatedData && currentDataValue >= 0f) || (realCurrentData >= 0f && realMaxData > 0f);
 
             float cycleReliabilityCurrent = 0f;
             ChartMath.SurvivalCurveData currentCurveData = default;
@@ -234,10 +301,21 @@ namespace RealFuels
             // Draw chart - either heatmap or line chart based on mode
             if (showChartArea)
             {
+                if (recordPlot && plotArea.width > 0f && plotArea.height > 0f)
+                {
+                    _plotConfig = configNode;
+                    _plotArea = plotArea;
+                    _plotMaxTime = maxTime;
+                    _plotMaxData = maxDataValue;
+                    _plotMinSurvival = curveData.MinSurvivalProb;
+                }
+
+                float displayTime = _hoverPreview.BurnTime ?? sliderTime;
+                float displayPercentage = _hoverPreview.SurvivalPercentage ?? _sliderPercentage;
                 if (_useHeatmapMode)
                 {
                     DrawHeatmapChart(chartRect, plotArea, cycleReliabilityStart, cycleReliabilityEnd,
-                        ratedBurnTime, cycleCurve, maxTime, maxDataValue, sliderTime, currentDataValue,
+                        ratedBurnTime, cycleCurve, maxTime, maxDataValue, displayTime, displayPercentage, currentDataValue,
                         ignitionReliabilityStart, ignitionReliabilityEnd);
                 }
                 else
@@ -248,9 +326,9 @@ namespace RealFuels
 
                     // Draw slider line (vertical for time mode, horizontal for percentage mode)
                     if (_sliderModeIsPercentage)
-                        DrawSliderPercentageLine(plotArea, _sliderPercentage / 100f, curveData.MinSurvivalProb);
+                        DrawSliderPercentageLine(plotArea, displayPercentage / 100f, curveData.MinSurvivalProb);
                     else
-                        DrawSliderTimeLine(plotArea, sliderTime, maxTime);
+                        DrawSliderTimeLine(plotArea, displayTime, maxTime);
 
                     DrawAxisLabels(chartRect, plotArea, maxTime, curveData.MinSurvivalProb);
                     DrawLegend(plotArea, hasCurrentData);
@@ -266,9 +344,6 @@ namespace RealFuels
                     dataPercentage, currentDataValue, maxDataValue, realCurrentData, realMaxData,
                     cycleCurve, ref sliderTime, maxTime);
             }
-
-            // Sync back slider time input for consistency
-            _sliderTimeInput = $"{sliderTime:F1}";
         }
 
         #region Chart Background & Zones
@@ -608,7 +683,7 @@ namespace RealFuels
         #region Heatmap Visualization
 
         private void DrawHeatmapChart(Rect chartRect, Rect plotArea, float cycleReliabilityStart, float cycleReliabilityEnd,
-            float ratedBurnTime, FloatCurve cycleCurve, float maxTime, float maxDataValue, float sliderTime, float currentDataValue,
+            float ratedBurnTime, FloatCurve cycleCurve, float maxTime, float maxDataValue, float sliderTime, float sliderPercentage, float currentDataValue,
             float ignitionReliabilityStart, float ignitionReliabilityEnd)
         {
             if (Event.current.type != EventType.Repaint) return;
@@ -653,7 +728,8 @@ namespace RealFuels
                         for (int percentIdx = 0; percentIdx < xSteps; percentIdx++)
                         {
                             float dataLevel = (dataIdx / (float)(ySteps - 1)) * maxDataValue;
-                            float survivalPercent = 0.1f + (percentIdx / (float)(xSteps - 1)) * 99.8f; // 0.1% to 99.9%
+                            float survivalPercent = Mathf.Lerp(ChartMath.MinSimulationPercentage,
+                                ChartMath.MaxSimulationPercentage, percentIdx / (float)(xSteps - 1));
                             float targetProb = survivalPercent / 100f;
                             
                             // Calculate cycle reliability at this data level
@@ -735,14 +811,10 @@ namespace RealFuels
             DrawHeatmapLegend(plotArea, maxTime);
             
             // Draw marker dot for current simulation settings
-            if (_sliderModeIsPercentage)
-            {
-                DrawHeatmapMarker(plotArea, _sliderPercentage, currentDataValue, 100f, maxDataValue);
-            }
-            else
-            {
-                DrawHeatmapMarker(plotArea, sliderTime, currentDataValue, maxTime, maxDataValue);
-            }
+            float markerX = _sliderModeIsPercentage
+                ? Mathf.InverseLerp(ChartMath.MinSimulationPercentage, ChartMath.MaxSimulationPercentage, sliderPercentage)
+                : Mathf.Clamp01(sliderTime / maxTime);
+            DrawHeatmapMarker(plotArea, markerX, currentDataValue, maxDataValue);
         }
 
         private Color GetHeatmapColor(float failureProb)
@@ -826,7 +898,7 @@ namespace RealFuels
                 // X-axis labels (Survival Percentage)
                 for (int i = 0; i <= 4; i++)
                 {
-                    float percent = 0.1f + (i / 4f) * 99.8f;
+                    float percent = Mathf.Lerp(ChartMath.MinSimulationPercentage, ChartMath.MaxSimulationPercentage, i / 4f);
                     float x = plotArea.x + (i / 4f) * plotArea.width;
                     GUI.Label(new Rect(x - 25, plotArea.y + plotArea.height + 2, 50, 20),
                         $"{percent:F0}%", timeStyle);
@@ -965,13 +1037,12 @@ namespace RealFuels
             }
         }
 
-        private void DrawHeatmapMarker(Rect plotArea, float sliderTime, float currentDataValue, float maxTime, float maxDataValue)
+        private void DrawHeatmapMarker(Rect plotArea, float normalizedX, float currentDataValue, float maxDataValue)
         {
             // Calculate marker position
-            float normalizedTime = Mathf.Clamp01(sliderTime / maxTime);
             float normalizedData = Mathf.Clamp01(currentDataValue / maxDataValue);
             
-            float markerX = plotArea.x + normalizedTime * plotArea.width;
+            float markerX = plotArea.x + normalizedX * plotArea.width;
             float markerY = plotArea.y + plotArea.height - normalizedData * plotArea.height;
             
             // Draw crosshair marker using ChartMath.DrawLine (no texture creation)
@@ -1018,7 +1089,7 @@ namespace RealFuels
             FloatCurve cycleCurve, ref float sliderTime, float maxTime)
         {
 
-            var infoPanel = new EngineConfigInfoPanel(_module);
+            var infoPanel = new EngineConfigInfoPanel(_module) { Preview = _hoverPreview };
             infoPanel.Draw(rect, ratedBurnTime, testedBurnTime, hasTestedBurnTime,
                 cycleReliabilityStart, cycleReliabilityEnd, ignitionReliabilityStart, ignitionReliabilityEnd,
                 hasCurrentData, cycleReliabilityCurrent, ignitionReliabilityCurrent, dataPercentage,
