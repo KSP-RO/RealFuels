@@ -791,6 +791,8 @@ namespace RealFuels
         /// Used by MPEC to inject the patch if necessary.
         virtual protected ConfigNode GetSetConfigurationTarget(string newConfiguration) => GetConfigByName(newConfiguration);
 
+        internal ConfigNode GetTechLevelUpgradeConfig() => GetSetConfigurationTarget(configuration);
+
         virtual public void SetConfiguration(string newConfiguration = null, bool resetTechLevels = false)
         {
             if (newConfiguration == null)
@@ -966,20 +968,12 @@ namespace RealFuels
                 oTL.Load(cfg, techNodes, engineType, origTechLevel);
 
                 // set atmosphereCurve
-                if (cfg.HasValue("IspSL") && cfg.HasValue("IspV"))
+                FloatCurve techLevelIsp = EngineConfigTechLevels.GetTechLevelIspCurve(cfg, cTL);
+                if (techLevelIsp != null)
                 {
                     cfg.RemoveNode("atmosphereCurve");
-
                     ConfigNode curve = new ConfigNode("atmosphereCurve");
-
-                    // get the multipliers
-                    float.TryParse(cfg.GetValue("IspSL"), out float ispSL);
-                    float.TryParse(cfg.GetValue("IspV"), out float ispV);
-
-                    // Mod the curve by the multipliers
-                    FloatCurve newAtmoCurve = Utilities.Mod(cTL.AtmosphereCurve, ispSL, ispV);
-                    newAtmoCurve.Save(curve);
-
+                    techLevelIsp.Save(curve);
                     cfg.AddNode(curve);
                 }
 
