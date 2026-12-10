@@ -238,6 +238,7 @@ namespace RealFuels
             var states = new TLBadgeState[count];
             var costLabels = new string[count];
             var techLabels = new string[count]; // tooltip text for locked levels
+            int bestAvailTL = currentTL;
 
             for (int i = 0; i < count; i++)
             {
@@ -253,12 +254,12 @@ namespace RealFuels
                 {
                     states[i] = TLBadgeState.Current;
                 }
-                else if (!(tl == nextTL ? canUpgrade : TechLevel.CanTL(_module.config, _module.techNodes, _module.engineType, tl)))
+                else if (!TechLevel.CanTL(_module.config, _module.techNodes, _module.engineType, tl))
                 {
                     states[i] = TLBadgeState.Locked;
                     // Retrieve the tech requirement for the tooltip
                     var tlObj = new TechLevel();
-                    if (tlObj.Load(tl == nextTL ? nextConfig : _module.config, _module.techNodes, _module.engineType, tl)
+                    if (tlObj.Load(_module.config, _module.techNodes, _module.engineType, tl)
                         && !string.IsNullOrEmpty(tlObj.TechRequired))
                     {
                         string techId = tlObj.TechRequired;
@@ -269,6 +270,7 @@ namespace RealFuels
                 }
                 else
                 {
+                    bestAvailTL = tl;
                     double tlIncrMult = (double)(tl - _module.origTechLevel);
                     if (UnlockedTL(tlName, tl))
                     {
@@ -302,29 +304,25 @@ namespace RealFuels
 
             if (Event.current.type == EventType.Repaint)
             {
-                if (canUpgrade)
+                if (bestAvailTL > currentTL)
                 {
-                    int nextIndex = nextTL - minTL;
-                    string alertText = states[nextIndex] == TLBadgeState.FreeUpgrade
-                        ? $"<color=#FFD700>▲</color>  Tech Level {nextTL} upgrade is available — <b>free!</b>"
-                        : $"<color=#FFD700>▲</color>  Tech Level {nextTL} upgrade is available — <b>{costLabels[nextIndex]}</b>";
+                    int bestIndex = bestAvailTL - minTL;
+                    string alertText = states[bestIndex] == TLBadgeState.FreeUpgrade
+                        ? $"<color=#FFD700>▲</color>  Tech Level {bestAvailTL} upgrade is available — <b>free!</b>"
+                        : $"<color=#FFD700>▲</color>  Tech Level {bestAvailTL} upgrade is available — <b>{costLabels[bestIndex]}</b>";
                     GUI.color = new Color(1f, 0.6f, 0.05f, 0.18f);
                     GUI.DrawTexture(alertRect, Texture2D.whiteTexture);
                     GUI.color = Color.white;
                     GUI.Label(alertRect, alertText, EngineConfigStyles.TLAlertBanner);
                 }
-                else if (currentTL >= maxTL)
+                else
                 {
                     GUI.color = new Color(0.2f, 0.8f, 0.4f, 0.12f);
                     GUI.DrawTexture(alertRect, Texture2D.whiteTexture);
                     GUI.color = Color.white;
                     GUI.Label(alertRect,
-                        $"<color=#66FF99>✓</color>  Tech Level {currentTL} — at maximum level",
+                        $"<color=#66FF99>✓</color>  Tech Level {currentTL} — at maximum available level",
                         EngineConfigStyles.TLAlertBanner);
-                }
-                else
-                {
-                    GUI.Label(alertRect, $"Tech Level {nextTL} upgrade is unavailable", EngineConfigStyles.TLAlertBanner);
                 }
             }
 
