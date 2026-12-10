@@ -692,11 +692,24 @@ namespace RealFuels
 
             if (configuration != newConfiguration)
             {
-                if (resetTechLevels)
-                    techLevel = origTechLevel;
+                if (!resetTechLevels && techLevel >= 0 && EngineConfigTechLevels.TechLevelPurchasesRequired)
+                {
+                    int usableTechLevel = TechLevels.GetUsablePurchasedTechLevel(newConfig);
+                    if (usableTechLevel < 0)
+                    {
+                        Debug.LogWarning($"*RFMEC* No usable tech level for configuration \"{newConfiguration}\" on part {part.name}.");
+                        return;
+                    }
+                    techLevel = usableTechLevel;
+                }
+                else
+                {
+                    if (resetTechLevels)
+                        techLevel = origTechLevel;
 
-                while (techLevel > 0 && !TechLevel.CanTL(newConfig, techNodes, engineType, techLevel))
-                    --techLevel;
+                    while (techLevel > 0 && !TechLevel.CanTL(newConfig, techNodes, engineType, techLevel))
+                        --techLevel;
+                }
             }
 
             // for asmi

@@ -53,9 +53,32 @@ namespace RealFuels
         /// </summary>
         public static bool UnlockedTL(string tlName, int newTL)
         {
-            if (EntryCostManager.Instance != null && HighLogic.CurrentGame != null && HighLogic.CurrentGame.Mode != Game.Modes.SANDBOX)
-                return EntryCostManager.Instance.TLUnlocked(tlName) >= newTL;
-            return true;
+            return !TechLevelPurchasesRequired || EntryCostManager.Instance.TLUnlocked(tlName) >= newTL;
+        }
+
+        internal static bool TechLevelPurchasesRequired =>
+            EntryCostManager.Instance != null && HighLogic.CurrentGame != null && HighLogic.CurrentGame.Mode != Game.Modes.SANDBOX;
+
+        internal int GetUsablePurchasedTechLevel(ConfigNode config)
+        {
+            string tlName = Utilities.GetPartName(_module.part) + config.GetValue("name");
+            int highest = EntryCostManager.Instance.TLUnlocked(tlName);
+            int lowest = Math.Max(0, _module.minTechLevel);
+            if (highest < 0)
+                highest = Math.Max(lowest, _module.origTechLevel);
+            if (_module.maxTechLevel >= 0)
+                highest = Math.Min(highest, _module.maxTechLevel);
+
+            int current = _module.techLevel;
+            if (current >= lowest && current <= highest && TechLevel.CanTL(config, _module.techNodes, _module.engineType, current))
+                return current;
+
+            for (int tl = highest; tl >= lowest; --tl)
+            {
+                if (TechLevel.CanTL(config, _module.techNodes, _module.engineType, tl))
+                    return tl;
+            }
+            return -1;
         }
 
         #endregion
