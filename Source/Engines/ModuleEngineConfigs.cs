@@ -692,11 +692,24 @@ namespace RealFuels
 
             if (configuration != newConfiguration)
             {
-                if (resetTechLevels)
-                    techLevel = origTechLevel;
+                if (!resetTechLevels && techLevel >= 0 && EngineConfigTechLevels.TechLevelPurchasesRequired)
+                {
+                    int usableTechLevel = TechLevels.GetUsablePurchasedTechLevel(newConfig);
+                    if (usableTechLevel < 0)
+                    {
+                        Debug.LogWarning($"*RFMEC* No usable tech level for configuration \"{newConfiguration}\" on part {part.name}.");
+                        return;
+                    }
+                    techLevel = usableTechLevel;
+                }
+                else
+                {
+                    if (resetTechLevels)
+                        techLevel = origTechLevel;
 
-                while (techLevel > 0 && !TechLevel.CanTL(newConfig, techNodes, engineType, techLevel))
-                    --techLevel;
+                    while (techLevel > 0 && !TechLevel.CanTL(newConfig, techNodes, engineType, techLevel))
+                        --techLevel;
+                }
             }
 
             // for asmi
@@ -790,6 +803,8 @@ namespace RealFuels
         /// Allows subclasses to determine the configuration to switch to based on additional info.
         /// Used by MPEC to inject the patch if necessary.
         virtual protected ConfigNode GetSetConfigurationTarget(string newConfiguration) => GetConfigByName(newConfiguration);
+
+        internal ConfigNode GetTechLevelUpgradeConfig() => GetSetConfigurationTarget(configuration);
 
         virtual public void SetConfiguration(string newConfiguration = null, bool resetTechLevels = false)
         {
@@ -966,20 +981,12 @@ namespace RealFuels
                 oTL.Load(cfg, techNodes, engineType, origTechLevel);
 
                 // set atmosphereCurve
-                if (cfg.HasValue("IspSL") && cfg.HasValue("IspV"))
+                FloatCurve techLevelIsp = EngineConfigTechLevels.GetTechLevelIspCurve(cfg, cTL);
+                if (techLevelIsp != null)
                 {
                     cfg.RemoveNode("atmosphereCurve");
-
                     ConfigNode curve = new ConfigNode("atmosphereCurve");
-
-                    // get the multipliers
-                    float.TryParse(cfg.GetValue("IspSL"), out float ispSL);
-                    float.TryParse(cfg.GetValue("IspV"), out float ispV);
-
-                    // Mod the curve by the multipliers
-                    FloatCurve newAtmoCurve = Utilities.Mod(cTL.AtmosphereCurve, ispSL, ispV);
-                    newAtmoCurve.Save(curve);
-
+                    techLevelIsp.Save(curve);
                     cfg.AddNode(curve);
                 }
 
