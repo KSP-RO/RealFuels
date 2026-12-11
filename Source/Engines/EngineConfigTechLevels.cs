@@ -231,8 +231,12 @@ namespace RealFuels
 
             string tlName = Utilities.GetPartName(_module.part) + _module.configuration;
             int nextTL = currentTL + 1;
-            ConfigNode nextConfig = nextTL >= minTL && currentTL < maxTL ? _module.GetTechLevelUpgradeConfig() : null;
-            bool canUpgrade = nextConfig != null && TechLevel.CanTL(nextConfig, _module.techNodes, _module.engineType, nextTL);
+            // The active config already has the current TL applied. Preview from the source that SetConfiguration will load.
+            ConfigNode switchConfig = _module.GetTechLevelUpgradeConfig();
+            bool canUpgrade = nextTL >= minTL && nextTL <= maxTL && CanSelectTechLevel(switchConfig, nextTL);
+            int unlockedTL = TechLevelPurchasesRequired ? EntryCostManager.Instance.TLUnlocked(tlName) : maxTL;
+            double entryCost = unlockedTL < maxTL ? EntryCostManager.Instance.TLEntryCost(tlName) : 0d;
+            double scienceCost = unlockedTL < maxTL ? EntryCostManager.Instance.TLSciEntryCost(tlName) : 0d;
 
             // ── Gather per-level state ─────────────────────────────────────────────
             var states = new TLBadgeState[count];
@@ -265,21 +269,22 @@ namespace RealFuels
                         string techId = tlObj.TechRequired;
                         if (!ModuleEngineConfigsBase.techNameToTitle.TryGetValue(techId, out string techTitle))
                             techTitle = techId;
-                        techLabels[i] = $"Requires: {techTitle}";
+                        // The editor draws [BTN] tooltips near the cursor.
+                        techLabels[i] = $"[BTN]Requires: {techTitle}";
                     }
                 }
                 else
                 {
                     bestAvailTL = tl;
                     double tlIncrMult = (double)(tl - _module.origTechLevel);
-                    if (UnlockedTL(tlName, tl))
+                    if (tl <= unlockedTL)
                     {
                         states[i] = TLBadgeState.FreeUpgrade;
                     }
                     else
                     {
-                        double cost = (EntryCostManager.Instance?.TLEntryCost(tlName) ?? 0d) * tlIncrMult;
-                        double sciCost = (EntryCostManager.Instance?.TLSciEntryCost(tlName) ?? 0d) * tlIncrMult;
+                        double cost = entryCost * tlIncrMult;
+                        double sciCost = scienceCost * tlIncrMult;
 
                         if (cost <= 0d && sciCost <= 0d)
                         {
@@ -288,10 +293,7 @@ namespace RealFuels
                         else
                         {
                             states[i] = TLBadgeState.Purchasable;
-                            string cs = string.Empty;
-                            if (cost > 0d) cs += cost.ToString("N0") + "√";
-                            if (sciCost > 0d) { if (cs.Length > 0) cs += "/"; cs += sciCost.ToString("N1") + "s"; }
-                            costLabels[i] = cs;
+                            costLabels[i] = FormatTechLevelCost(cost, sciCost);
                         }
                     }
                 }
@@ -345,64 +347,75 @@ namespace RealFuels
             Rect trackArea = GUILayoutUtility.GetRect(GUIContent.none, GUIStyle.none,
                 GUILayout.Width(panelWidth), GUILayout.Height(trackAreaH));
 
-            if (Event.current.type == EventType.Repaint || Event.current.type == EventType.MouseMove
-                || Event.current.type == EventType.Layout)
+            int clickedTL = currentTL;
+            bool canBuyThrough = true;
+            double totalEntryCost = 0d;
+            double totalScienceCost = 0d;
+            float startX = trackArea.x + (trackArea.width - trackW) * 0.5f;
+            float badgeY = trackArea.y;
+
+            for (int i = 0; i < count; i++)
             {
-                float startX = trackArea.x + (trackArea.width - trackW) * 0.5f;
-                float badgeY = trackArea.y;
+                int tl = minTL + i;
+                float bx = startX + i * (badgeW + connW);
+                Rect br = new Rect(bx, badgeY, badgeW, badgeH);
 
-                for (int i = 0; i < count; i++)
+                if (i < count - 1 && Event.current.type == EventType.Repaint)
                 {
-                    float bx = startX + i * (badgeW + connW);
-                    Rect br = new Rect(bx, badgeY, badgeW, badgeH);
+                    GUI.color = ConnectorColor(states[i], states[i + 1]);
+                    GUI.DrawTexture(new Rect(bx + badgeW, badgeY + badgeH * 0.5f - 1f, connW, 2f),
+                        Texture2D.whiteTexture);
+                    GUI.color = Color.white;
+                }
 
-                    // Connector to next badge
-                    if (i < count - 1 && Event.current.type == EventType.Repaint)
+                TLBadgeState state = states[i];
+                bool canSelect = tl >= 0 && state != TLBadgeState.Locked &&
+                    (tl == nextTL ? canUpgrade : CanSelectTechLevel(switchConfig, tl));
+                bool owned = tl <= unlockedTL;
+                if (!owned && tl >= 0)
+                {
+                    // A badge purchase goes through every unowned level up to the target.
+                    // Use that same sequence for eligibility and the badge's displayed total.
+                    canBuyThrough &= canSelect;
+                    double multiplier = tl - _module.origTechLevel;
+                    totalEntryCost += Math.Max(0d, entryCost * multiplier);
+                    totalScienceCost += Math.Max(0d, scienceCost * multiplier);
+                }
+                bool canClick = canSelect && tl != currentTL && (owned || (tl > currentTL && canBuyThrough));
+                if (DrawBadge(br, tl, state, techLabels[i], canClick))
+                    clickedTL = tl;
+
+                if (Event.current.type == EventType.Repaint)
+                {
+                    string subText; Color subColor;
+                    switch (state)
                     {
-                        GUI.color = ConnectorColor(states[i], states[i + 1]);
-                        GUI.DrawTexture(
-                            new Rect(bx + badgeW, badgeY + badgeH * 0.5f - 1f, connW, 2f),
-                            Texture2D.whiteTexture);
-                        GUI.color = Color.white;
+                        case TLBadgeState.Current:
+                            subText = "Active"; subColor = new Color(1f, 0.84f, 0f); break;
+                        case TLBadgeState.FreeUpgrade:
+                            subText = "Free"; subColor = new Color(0.4f, 1f, 0.78f); break;
+                        case TLBadgeState.Purchasable:
+                            subText = canClick ? FormatTechLevelCost(totalEntryCost, totalScienceCost) : costLabels[i];
+                            subColor = new Color(1f, 0.72f, 0.25f); break;
+                        case TLBadgeState.Locked:
+                            subText = "Locked"; subColor = new Color(0.4f, 0.4f, 0.45f); break;
+                        default:
+                            subText = string.Empty; subColor = Color.clear; break;
                     }
-
-                    // Badge + tooltip for locked levels
-                    string badgeTooltip = states[i] == TLBadgeState.Locked ? techLabels[i] : string.Empty;
-                    DrawBadge(br, minTL + i, states[i], badgeTooltip);
-
-                    // Sub-label (Active / Free / cost / Locked)
-                    if (Event.current.type == EventType.Repaint)
+                    if (!string.IsNullOrEmpty(subText))
                     {
-                        string subText; Color subColor;
-                        switch (states[i])
-                        {
-                            case TLBadgeState.Current:
-                                subText = "Active"; subColor = new Color(1f, 0.84f, 0f); break;
-                            case TLBadgeState.FreeUpgrade:
-                                subText = "Free"; subColor = new Color(0.4f, 1f, 0.78f); break;
-                            case TLBadgeState.Purchasable:
-                                subText = costLabels[i]; subColor = new Color(1f, 0.72f, 0.25f); break;
-                            case TLBadgeState.Locked:
-                                subText = "Locked"; subColor = new Color(0.4f, 0.4f, 0.45f); break;
-                            default:
-                                subText = string.Empty; subColor = Color.clear; break;
-                        }
-                        if (!string.IsNullOrEmpty(subText))
-                        {
-                            GUI.contentColor = subColor;
-                            GUI.Label(new Rect(bx, badgeY + badgeH + 2f, badgeW, subLabelH),
-                                subText, EngineConfigStyles.TLSubLabel);
-                            GUI.contentColor = Color.white;
-                        }
+                        GUI.contentColor = subColor;
+                        GUI.Label(new Rect(bx, badgeY + badgeH + 2f, badgeW, subLabelH),
+                            subText, EngineConfigStyles.TLSubLabel);
+                        GUI.contentColor = Color.white;
                     }
                 }
-                GUI.color = Color.white;
             }
 
             GUILayout.Space(8);
 
             // ── Stat comparison ────────────────────────────────────────────────────
-            DrawTLStatComparison(currentTL, nextTL, canUpgrade ? nextConfig : null, panelWidth);
+            DrawTLStatComparison(currentTL, nextTL, canUpgrade ? switchConfig : null, panelWidth);
 
             GUILayout.Space(8);
 
@@ -410,11 +423,64 @@ namespace RealFuels
             DrawStyledTechLevelButtons(tlName, nextTL, canUpgrade);
 
             GUILayout.Space(6);
+
+            // Finish drawing the track and selector before applying the selected level.
+            if (clickedTL != currentTL)
+                SwitchToBadgeLevel(tlName, clickedTL, unlockedTL, entryCost, scienceCost);
         }
 
         // ── Private helpers ────────────────────────────────────────────────────────
 
-        private void DrawBadge(Rect rect, int level, TLBadgeState state, string tooltip)
+        private bool CanSelectTechLevel(ConfigNode config, int tl) =>
+            config != null && TechLevel.CanTL(config, _module.techNodes, _module.engineType, tl);
+
+        private static string FormatTechLevelCost(double entryCost, double scienceCost)
+        {
+            string cost = entryCost > 0d ? entryCost.ToString("N0") + "√" : string.Empty;
+            if (scienceCost > 0d)
+                cost += (cost.Length > 0 ? "/" : string.Empty) + scienceCost.ToString("N1") + "s";
+            return cost;
+        }
+
+        private void SwitchToBadgeLevel(string tlName, int targetTL, int unlockedTL, double entryCost, double scienceCost)
+        {
+            if (targetTL <= unlockedTL)
+            {
+                ApplyTechLevel(targetTL);
+                return;
+            }
+
+            var manager = EntryCostManager.Instance;
+            // Purchases commit one level at a time. Keep the last success if a later purchase fails.
+            int reachedTL = _module.techLevel;
+            for (int tl = Math.Max(0, Math.Max(_module.minTechLevel, unlockedTL + 1)); tl <= targetTL; tl++)
+            {
+                double multiplier = tl - _module.origTechLevel;
+                if (entryCost * multiplier > 0d || scienceCost * multiplier > 0d)
+                {
+                    if (!manager.PurchaseTL(tlName, tl, multiplier))
+                        break;
+                }
+                else
+                {
+                    manager.SetTLUnlocked(tlName, tl);
+                }
+                reachedTL = Math.Max(reachedTL, tl);
+            }
+
+            if (reachedTL != _module.techLevel)
+                ApplyTechLevel(reachedTL);
+        }
+
+        private void ApplyTechLevel(int tl)
+        {
+            _module.techLevel = tl;
+            _module.SetConfiguration();
+            _module.UpdateSymmetryCounterparts();
+            _module.MarkWindowDirty();
+        }
+
+        private bool DrawBadge(Rect rect, int level, TLBadgeState state, string tooltip, bool canClick)
         {
             const float borderW = 2.5f;
             Color borderColor, fillColor, textColor;
@@ -451,6 +517,16 @@ namespace RealFuels
 
             if (Event.current.type == EventType.Repaint)
             {
+                if (canClick && GUI.enabled && rect.Contains(Event.current.mousePosition))
+                {
+                    borderColor = state switch
+                    {
+                        TLBadgeState.Past => new Color(0.56f, 0.66f, 0.8f),
+                        TLBadgeState.FreeUpgrade => new Color(0.52f, 1f, 0.83f),
+                        TLBadgeState.Purchasable => new Color(1f, 0.78f, 0.42f),
+                        _ => borderColor
+                    };
+                }
                 GUI.color = borderColor;
                 GUI.DrawTexture(rect, Texture2D.whiteTexture);
                 GUI.color = fillColor;
@@ -467,6 +543,8 @@ namespace RealFuels
                 // Non-repaint passes: still register the label so GUI.tooltip is set on hover
                 GUI.Label(rect, new GUIContent(level.ToString(), tooltip), EngineConfigStyles.TLBadgeLabel);
             }
+
+            return canClick && GUI.Button(rect, GUIContent.none, GUIStyle.none);
         }
 
         private static Color ConnectorColor(TLBadgeState left, TLBadgeState right)
@@ -661,12 +739,7 @@ namespace RealFuels
                 : new Color(0.12f, 0.12f, 0.15f);   // near-black – disabled
             if (GUILayout.Button("−", EngineConfigStyles.CompactButton,
                     GUILayout.Width(30f), GUILayout.Height(28f)) && canMinus)
-            {
-                _module.techLevel--;
-                _module.SetConfiguration();
-                _module.UpdateSymmetryCounterparts();
-                _module.MarkWindowDirty();
-            }
+                ApplyTechLevel(_module.techLevel - 1);
             GUI.backgroundColor = origBg;
 
             // Gold "Tech Level N" label
@@ -683,12 +756,7 @@ namespace RealFuels
                     GUILayout.MinWidth(30f), GUILayout.Height(28f)) && (canPlus || canBuy))
             {
                 if (!canBuy || EntryCostManager.Instance.PurchaseTL(tlName, nextTL, tlIncrMult))
-                {
-                    _module.techLevel = nextTL;
-                    _module.SetConfiguration();
-                    _module.UpdateSymmetryCounterparts();
-                    _module.MarkWindowDirty();
-                }
+                    ApplyTechLevel(nextTL);
             }
             GUI.backgroundColor = origBg;
 
