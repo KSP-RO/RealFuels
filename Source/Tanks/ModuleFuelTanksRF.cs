@@ -54,6 +54,9 @@ namespace RealFuels.Tanks
 
         public int numberOfMLILayers = 0; // base number of layers taken from TANK_DEFINITION configs
 
+        private const double MaxBoiloffStep = 3600;      // s
+        private const int MaxBoiloffSteps = 20000;
+
         private double boiloffMassT = 0d;
         public double BoiloffMassRate => boiloffMassT;
 
@@ -236,7 +239,56 @@ namespace RealFuels.Tanks
             return deltaTemp * wettedArea / divisor;
         }
 
-        private void CalculateTankBoiloff(double deltaTime, bool analyticalMode = false, double unclampedIntScalar = 0, double unclampedSkinScalar = 0)
+        /// <summary>
+        /// The boiloff keeps the tank wall cold. Taking a long time in one go would first let the heat of the whole time into the wall
+        /// and then boil off at that temperature for the whole time, many times more than the heat that actually came in.
+        /// So each step has to be short compared to how fast the wall settles between the incoming heat and the boiloff.
+        /// </summary>
+        private int GetBoiloffSteps(double deltaTime)
+        {
+            // Boiloff is skipped once while the pump is running, so don't split that up
+            if (fueledByLaunchClamp)
+                return 1;
+
+            double conductance = 0;     // from the wall to the propellants, in W/K
+            foreach (var tank in cryoTanks)
+            {
+                // The wall of a dewar stays close to the skin temperature no matter how much boils off
+                if (tank.amount > 0 && tank.vsp > 0 && !tank.isDewar)
+                    conductance += GetBoiloffTransferRate(1, tank.totalArea, tank);
+            }
+
+            double step = MaxBoiloffStep;
+            if (conductance > 0)
+            {
+                double settlingRate = conductance * 0.001 * part.thermalMassReciprocal + PhysicsGlobals.AnalyticLerpRateInternal * part.analyticInternalInsulationFactor;
+                step = Math.Min(step, 0.1 / settlingRate);
+            }
+
+            return (int)Math.Min(MaxBoiloffSteps, Math.Ceiling(deltaTime / step));
+        }
+
+        private void CalculateTankBoiloffInSteps(double deltaTime, int steps, double analyticTemp)
+        {
+            double stepTime = deltaTime / steps;
+            double totalBoiloffMassT = 0;
+            part.skinTemperature = GetSkinTemperature(out _);
+
+            for (int i = 0; i < steps; i++)
+            {
+                CalculateInsulation();
+
+                double intScalar = PhysicsGlobals.AnalyticLerpRateInternal * stepTime * part.analyticInternalInsulationFactor;
+                analyticInternalTemp = UtilMath.Lerp(part.temperature, analyticTemp, intScalar);
+                CalculateTankBoiloff(stepTime, true, intScalar, steps: steps);
+                part.temperature = GetInternalTemperature(out _);
+                totalBoiloffMassT += boiloffMassT;
+            }
+
+            boiloffMassT = totalBoiloffMassT;
+        }
+
+        private void CalculateTankBoiloff(double deltaTime, bool analyticalMode = false, double unclampedIntScalar = 0, double unclampedSkinScalar = 0, int steps = 1)
         {
             Profiler.BeginSample("CalculateTankBoiloff");
             if (totalTankArea <= 0)
@@ -330,7 +382,7 @@ namespace RealFuels.Tanks
                                 if (Utilities.KerbalismFound)
                                 {
                                     string rName = tank.boiloffProductResource.name;
-                                    retainedAmount /= deltaTime;
+                                    retainedAmount /= deltaTime * steps;
                                     boiloffProducts[rName] = boiloffProducts.TryGetValue(rName, out double v) ? v + retainedAmount : retainedAmount;
                                 }
                             }
@@ -482,7 +534,13 @@ namespace RealFuels.Tanks
                 // Alternatively, just adjust the analytic output using the boiloff calculation anyway.
 
                 if (fi.timeSinceLastUpdate < double.MaxValue)
-                    CalculateTankBoiloff(fi.timeSinceLastUpdate, fi.isAnalytical, intScalar, skinScalar);
+                {
+                    int steps = fi.isAnalytical ? GetBoiloffSteps(fi.timeSinceLastUpdate) : 1;
+                    if (steps > 1)
+                        CalculateTankBoiloffInSteps(fi.timeSinceLastUpdate, steps, analyticTemp);
+                    else
+                        CalculateTankBoiloff(fi.timeSinceLastUpdate, fi.isAnalytical, intScalar, skinScalar);
+                }
                 else if (CalculateLowestTankTemperature())
                 {
                     // Vessel is freshly spawned and has cryogenic tanks, set temperatures appropriately
