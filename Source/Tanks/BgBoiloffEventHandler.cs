@@ -34,7 +34,6 @@ namespace RealFuels.Tanks
         private void OnGameStateSave(ConfigNode _)
         {
             Profiler.BeginSample("BgBoiloffEventHandler.OnGameStateSave");
-            double ut = Planetarium.GetUniversalTime();
             foreach (Vessel vessel in FlightGlobals.Vessels)
             {
                 if (vessel.loaded) continue;
@@ -44,18 +43,16 @@ namespace RealFuels.Tanks
                     foreach (ProtoPartModuleSnapshot module in part.modules)
                     {
                         if (ModuleFuelTanks.bgCache.TryGetValue(module, out BgBoiloffCache cache))
-                            FlushToModuleValues(module, cache, ut);
+                            FlushToModuleValues(module, cache);
                     }
                 }
             }
             Profiler.EndSample();
         }
 
-        private static void FlushToModuleValues(ProtoPartModuleSnapshot module, BgBoiloffCache cache, double ut = -1d)
+        private static void FlushToModuleValues(ProtoPartModuleSnapshot module, BgBoiloffCache cache)
         {
-            // Under very high timewarp it is theoretically possible that using current UT could be a large leap from actual last background update.
-            if (ut < 0d) ut = Planetarium.GetUniversalTime();
-            module.moduleValues.SetValue(nameof(ModuleFuelTanks.bgBoiloffLastUpdate), ut);
+            module.moduleValues.SetValue(nameof(ModuleFuelTanks.bgBoiloffLastUpdate), cache.LastUpdateUT);
             ModuleFuelTanks.PersistBackgroundTankTemps(module, cache);
         }
     }

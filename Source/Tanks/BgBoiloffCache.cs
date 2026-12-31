@@ -10,6 +10,7 @@ namespace RealFuels.Tanks
         internal readonly BgTankEntry[] Tanks;
         internal readonly double[] InternalTemps; // mutable, parallel to Tanks
         internal readonly double[] FluxScratch;   // mutable per-tick scratch for Q_kW pre-pass
+        internal double LastUpdateUT;             // UT of the last background update, everything before it is already processed
 
         internal readonly double CoolerInputKW;     // (0 if no cooler installed)
         internal readonly double CoolerFrac;        // fraction-of-Carnot at CoolerLowestTempK
@@ -35,7 +36,7 @@ namespace RealFuels.Tanks
             {
                 if (string.IsNullOrEmpty(entry)) continue;
                 string[] split = entry.Split(',');
-                if (split.Length != 7) continue;
+                if (split.Length < 7) continue;
 
                 string resourceName = split[0];
                 if (!double.TryParse(split[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double boilingPointK)) continue;
@@ -49,6 +50,12 @@ namespace RealFuels.Tanks
                 if (resDef == null || resDef.density <= 0d) continue;
                 if (!MFSSettings.resourceVsps.TryGetValue(resourceName, out double vsp) || vsp <= 0) continue;
 
+                // The product is optional. Older saves do not have this value.
+                PartResourceDefinition productDef = split.Length > 7 && split[7].Length > 0
+                    ? PartResourceLibrary.Instance.GetDefinition(split[7])
+                    : null;
+                bool hasProduct = productDef != null && productDef.density > 0f;
+
                 tanks.Add(new BgTankEntry
                 {
                     Name = resourceName,
@@ -60,6 +67,8 @@ namespace RealFuels.Tanks
                     ConductWPerK = conductWPerK,
                     IsDewar = isDewarInt != 0,
                     Hsp = hsp,
+                    ProductName = hasProduct ? productDef.name : null,
+                    ProductDensity = hasProduct ? productDef.density : 0d,
                 });
             }
 
@@ -114,5 +123,7 @@ namespace RealFuels.Tanks
         internal double ConductWPerK;        // wall conductance for non-MLI tanks; 0 for MLI/Dewar
         internal bool IsDewar;
         internal double Hsp;                 // specific heat capacity, kJ/(t·K)
+        internal string ProductName;         // resource that the propellant boils off into; null if there is none
+        internal double ProductDensity;      // t/unit
     }
 }

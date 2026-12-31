@@ -37,7 +37,11 @@ namespace RealFuels.Tanks
 		public double hsp = 1000d; // specific heat capacity, kJ/(t·K), loaded from RESOURCE_DEFINITION
 		public double vsp;  // heat of vapourization, kJ/t, loaded from RESOURCE_DEFINITION
 
-		public double resourceConductivity = 10;
+		// Conductivity in W/(m·K) for resources that do not define one. The propellant boundary layer is 1 cm thick,
+		// so this gives 380 W/(m²·K), the same as stock skin-internal conduction of a default part with RO physics settings.
+		private const double DefaultResourceConductivity = 3.8;
+
+		public double resourceConductivity = DefaultResourceConductivity;
 
 		// cache for tank.totalArea and tank.tankRatio for use by ModuleFuelTanksRF
 		public double totalArea = -1;
@@ -301,7 +305,8 @@ namespace RealFuels.Tanks
 
 			resourceAvailable = PartResourceLibrary.Instance.GetDefinition(name) != null;
 			MFSSettings.resourceVsps.TryGetValue(name, out vsp);
-			MFSSettings.resourceConductivities.TryGetValue(name, out resourceConductivity);
+			if (!MFSSettings.resourceConductivities.TryGetValue(name, out resourceConductivity) || resourceConductivity <= 0)
+				resourceConductivity = DefaultResourceConductivity;
 
 			string boiloffRes = "";
 			if (node.TryGetValue("boiloffProduct", ref boiloffRes))

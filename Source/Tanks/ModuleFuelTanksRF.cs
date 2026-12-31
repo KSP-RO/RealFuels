@@ -42,13 +42,14 @@ namespace RealFuels.Tanks
         public string sBoiloffLoss;
 
         // Thermal data captured while loaded, used for processing boiloff BackgroundUpdate on unloaded vessels.
-        // Format per entry: "resourceName,boilingPointK,tankAreaM2,conductWPerK,isDewar,hsp,volumeL"
+        // Format per entry: "resourceName,boilingPointK,tankAreaM2,conductWPerK,isDewar,hsp,volumeL,boiloffProduct"
         //   boilingPointK  — boiling point of the propellant (K)
         //   tankAreaM2     — per-tank surface area for MLI/Dewar formulas
         //   conductWPerK   — wall conductance W/K for non-MLI tanks (0 for MLI and Dewar)
         //   isDewar        — 1 for Dewar tanks, 0 otherwise
         //   hsp            — specific heat capacity of the propellant, kJ/(t·K)
         //   volumeL        — tank volume in liters for the structural conductance term
+        //   boiloffProduct — name of the resource that the propellant boils off into, can be empty or missing
         [KSPField(isPersistant = true)]
         public string bgBoiloffData = "";
 
@@ -106,6 +107,7 @@ namespace RealFuels.Tanks
         public string sCoolerCOP;   // Coefficient of Performance, ratio of the useful cooling provided to the work (energy) required
 
         private double analyticSkinTemp;
+        private double analyticInternalTemp;
         private readonly Dictionary<string, double> boiloffProducts = new Dictionary<string, double>();
 
         public int numberOfMLILayers = 0; // base number of layers taken from TANK_DEFINITION configs
@@ -143,21 +145,25 @@ namespace RealFuels.Tanks
         public bool HasCryoCooler => coolerInputKW > 0f;
         private bool IsProcedural => part.Modules.Contains("SSTUModularPart") || part.Modules.Contains("WingProcedural");
 
-        partial void OnLoadRF(ConfigNode _) { }
+        partial void OnLoadRF(ConfigNode node)
+        {
+            if (!HighLogic.LoadedSceneIsFlight) return;
+
+            // Tanks are rebuilt from TANK_DEFINITION on load, so the saved propellant temperatures are restored here
+            foreach (ConfigNode tankNode in node.GetNodes("TANK"))
+            {
+                string tankName = tankNode.GetValue("name");
+                double savedTemp = -1d;
+                if (tankName != null && tanksDict.TryGetValue(tankName, out FuelTank tank)
+                    && tankNode.TryGetValue(nameof(FuelTank.internalTemp), ref savedTemp) && savedTemp > 0d)
+                {
+                    tank.internalTemp = savedTemp;
+                }
+            }
+        }
 
         partial void OnAwakeRF()
         {
-            // HermiteCurve is not [Serializable], so Unity's Instantiate leaves these fields null
-            // on copied instances. BaseFieldList.Load silently skips null IConfigNode fields, so
-            // the curves would never get populated. Restore them from the prefab before Load runs.
-            //if (HighLogic.LoadedSceneIsFlight || HighLogic.LoadedSceneIsEditor)
-            //{
-            //    var prefab = part.FetchModuleFromPrefab(this);
-            //    coolerMassPerKWInput = prefab?.coolerMassPerKWInput ?? new HermiteCurve();
-            //    coolerCostPerKWInput = prefab?.coolerCostPerKWInput ?? new HermiteCurve();
-            //    cryoCoolerEfficiency = prefab?.cryoCoolerEfficiency ?? new HermiteCurve();
-            //}
-
             if (!HighLogic.LoadedSceneIsEditor) return;
 
             // KSP orders PAW fields by Type.GetFields() reflection order. Because ModuleFuelTanks.cs
@@ -177,7 +183,7 @@ namespace RealFuels.Tanks
             }
         }
 
-        partial void OnSaveRF(ConfigNode _)
+        partial void OnSaveRF(ConfigNode node)
         {
             if (!HighLogic.LoadedSceneIsFlight || !SupportsBoiloff)
                 return;
@@ -199,9 +205,9 @@ namespace RealFuels.Tanks
                     conductWPerK = tank.totalArea / Math.Max(double.Epsilon, wallF + insulF + resF);
                 }
 
-                entries.Add(string.Format(CultureInfo.InvariantCulture, "{0},{1:R},{2:R},{3:R},{4},{5:R},{6:R}",
+                entries.Add(string.Format(CultureInfo.InvariantCulture, "{0},{1:R},{2:R},{3:R},{4},{5:R},{6:R},{7}",
                     tank.name, tank.temperature, tankAreaM2, conductWPerK, isDewar,
-                    tank.hsp, tank.Volume));
+                    tank.hsp, tank.Volume, tank.boiloffProductResource?.name));
             }
 
             bgBoiloffData = entries.Count > 0 ? string.Join(";", entries) : "";
@@ -220,13 +226,16 @@ namespace RealFuels.Tanks
                     }
                 }
             }
+
+            // KSP writes persistent KSPFields into the node before calling OnSave, so the new values must be set here
+            node.SetValue(nameof(bgBoiloffData), bgBoiloffData, true);
+            node.SetValue(nameof(bgCoolerData), bgCoolerData, true);
         }
 
         partial void OnStartRF(StartState _)
         {
             if (HighLogic.LoadedSceneIsFlight)
             {
-                _flightIntegrator = vessel.vesselModules.Find(x => x is FlightIntegrator) as FlightIntegrator;
                 // SupportsBoiloff only becomes known below, after the cache may already have been built
                 PatchFlightIntegrator.Invalidate(vessel);
             }
@@ -247,24 +256,16 @@ namespace RealFuels.Tanks
                 _numberOfAddedMLILayers = Mathf.Clamp(_numberOfAddedMLILayers, 0, maxMLILayers);
                 totalMLILayers = numberOfMLILayers + numberOfAddedMLILayers;
                 ((UI_FloatRange)Fields[nameof(_numberOfAddedMLILayers)].uiControlEditor).maxValue = maxMLILayers;
-                Fields[nameof(_numberOfAddedMLILayers)].uiControlEditor.onFieldChanged = delegate (BaseField field, object value)
-                {
-                    totalMLILayers = numberOfMLILayers + numberOfAddedMLILayers;
-                    UpdateMLILayersDisplay();
-                    massDirty = true;
-                    CalculateMass();
-                };
+                Fields[nameof(_numberOfAddedMLILayers)].uiControlEditor.onFieldChanged = OnMLILayersChanged;
+                Fields[nameof(_numberOfAddedMLILayers)].uiControlEditor.onSymmetryFieldChanged = OnMLILayersChanged;
 
                 Fields[nameof(coolerInputKW)].guiActiveEditor = SupportCryoCooler;
                 if (SupportCryoCooler)
                 {
                     coolerInputKW = Mathf.Clamp(coolerInputKW, 0f, maxCoolerInputKW);
                     ((UI_FloatEdit)Fields[nameof(coolerInputKW)].uiControlEditor).maxValue = maxCoolerInputKW;
-                    Fields[nameof(coolerInputKW)].uiControlEditor.onFieldChanged = delegate (BaseField field, object value)
-                    {
-                        massDirty = true;
-                        CalculateMass();
-                    };
+                    Fields[nameof(coolerInputKW)].uiControlEditor.onFieldChanged = OnCoolerInputChanged;
+                    Fields[nameof(coolerInputKW)].uiControlEditor.onSymmetryFieldChanged = OnCoolerInputChanged;
                 }
             }
 
@@ -282,6 +283,20 @@ namespace RealFuels.Tanks
 
             GameEvents.onPartResourceListChange.Add(OnPartResourceListChange);
             GameEvents.onPartDestroyed.Add(OnPartDestroyed);
+        }
+
+        private void OnMLILayersChanged(BaseField field, object value)
+        {
+            totalMLILayers = numberOfMLILayers + numberOfAddedMLILayers;
+            UpdateMLILayersDisplay();
+            massDirty = true;
+            CalculateMass();
+        }
+
+        private void OnCoolerInputChanged(BaseField field, object value)
+        {
+            massDirty = true;
+            CalculateMass();
         }
 
         partial void CalculateMassRF(ref double mass)
@@ -336,12 +351,48 @@ namespace RealFuels.Tanks
 
         public void FixedUpdate()
         {
-            if (HighLogic.LoadedSceneIsFlight && FlightGlobals.ready)
+            if (HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && SupportsBoiloff && TryUpdateFlightIntegrator())
             {
                 // For analytic case boiloff will run though SetAnalyticTemperature()
-                if (!_flightIntegrator.isAnalytical && SupportsBoiloff)
-                    ProcessBoiloff(_flightIntegrator.timeSinceLastUpdate);
+                if (!_flightIntegrator.isAnalytical)
+                {
+                    double deltaTime = GetUnprocessedTime(_flightIntegrator.timeSinceLastUpdate);
+                    if (deltaTime > 0d)
+                        ProcessBoiloff(deltaTime);
+                }
             }
+        }
+
+        /// <summary>
+        /// Returns how much of the last FlightIntegrator step (s) is not yet covered by background boiloff.
+        /// Only the first step after loading the vessel can overlap with background updates.
+        /// </summary>
+        private double GetUnprocessedTime(double timeSinceLastUpdate)
+        {
+            if (bgBoiloffLastUpdate <= 0d)
+                return timeSinceLastUpdate;
+
+            // FlightIntegrator sets vessel.lastUT when it runs a step. If that is not later than the last background update,
+            // then it has not run since the vessel was loaded and timeSinceLastUpdate is outdated.
+            double timeSinceBgUpdate = vessel.lastUT - bgBoiloffLastUpdate;
+            if (timeSinceBgUpdate <= 0d)
+                return 0d;
+
+            bgBoiloffLastUpdate = 0d;
+            return Math.Min(timeSinceLastUpdate, timeSinceBgUpdate);
+        }
+
+        /// <summary>
+        /// Makes sure that _flightIntegrator belongs to the current vessel of the part.
+        /// Docking, undocking and decoupling move the part to a vessel that has a different integrator.
+        /// </summary>
+        /// <returns>False if the vessel has no integrator</returns>
+        private bool TryUpdateFlightIntegrator()
+        {
+            if (_flightIntegrator == null || _flightIntegrator.Vessel != vessel)
+                _flightIntegrator = vessel?.vesselModules.Find(x => x is FlightIntegrator) as FlightIntegrator;
+
+            return _flightIntegrator != null;
         }
 
         private void UpdateMLILayersDisplay()
@@ -360,7 +411,7 @@ namespace RealFuels.Tanks
             double lowest = 300d;
             foreach (FuelTank tank in tanksDict.Values)
             {
-                if (tank.amount > 0 && tank.vsp > 0 && tank.temperature < lowest)
+                if (tank.maxAmount > 0 && tank.vsp > 0 && tank.temperature < lowest)
                     lowest = tank.temperature;
             }
 
@@ -416,6 +467,14 @@ namespace RealFuels.Tanks
                 return 0d;
             }
 
+            if (outerTemp <= boilingPoint)
+            {
+                // Surroundings below the boiling point can only warm the tank up to their own temperature
+                double ceiling = Math.Max(outerTemp, temp);
+                temp = Math.Min(temp + Q_kW * deltaTime / thermalMass, ceiling);
+                return 0d;
+            }
+
             if (temp < boilingPoint)
             {
                 double heatToBoil = (boilingPoint - temp) * thermalMass; // [kJ]
@@ -460,6 +519,38 @@ namespace RealFuels.Tanks
             return deltaTemp * wettedArea / divisor;
         }
 
+        /// <summary>
+        /// Returns the area-weighted skin temperature.
+        /// In fast atmospheric flight KSP tracks the skin exposed to the airflow and the rest of the skin separately.
+        /// </summary>
+        private double GetAverageSkinTemperature()
+        {
+            double exposedFrac = part.skinExposedAreaFrac;
+            if (exposedFrac >= 1d)
+                return part.skinTemperature;
+
+            return exposedFrac * part.skinTemperature + (1d - exposedFrac) * part.skinUnexposedTemperature;
+        }
+
+        /// <summary>
+        /// Limits the flux (kW) between skin and tank so that they at most reach their common temperature within deltaTime.
+        /// Without this, long time steps overshoot and the temperatures oscillate.
+        /// </summary>
+        private static double LimitFluxToEquilibrium(double Q_kW, FuelTank tank, double skinTemp, double skinThermalMass, double deltaTime)
+        {
+            double thermalMass = skinThermalMass;
+            bool isBoiling = Q_kW > 0d && tank.internalTemp >= tank.temperature;
+            if (!isBoiling)
+            {
+                // A boiling tank holds its temperature. Otherwise both sides move towards each other.
+                double tankThermalMass = GetTankThermalMass(tank.amount, tank.density, tank.hsp);
+                thermalMass = skinThermalMass * tankThermalMass / (skinThermalMass + tankThermalMass);
+            }
+
+            double maxFlux = Math.Abs(skinTemp - tank.internalTemp) * thermalMass / deltaTime;
+            return Math.Max(-maxFlux, Math.Min(Q_kW, maxFlux));
+        }
+
         private void ProcessBoiloff(double deltaTime, bool analyticalMode = false)
         {
             Profiler.BeginSample("CalculateTankBoiloff");
@@ -469,7 +560,7 @@ namespace RealFuels.Tanks
                 CalculateTankArea();
             }
 
-            double skinTemp = analyticalMode ? analyticSkinTemp : part.skinTemperature;
+            double skinTemp = analyticalMode ? analyticSkinTemp : GetAverageSkinTemperature();
 
             if (double.IsNaN(skinTemp))
             {
@@ -510,11 +601,27 @@ namespace RealFuels.Tanks
             // Pre-pass: compute per-tank incoming flux and tally what the cryocooler could usefully lift.
             // Only at-boiling tanks are coolable; sub-boiling tanks are left to warm normally (no subcooling).
             // Non-cryo resources are not modelled here, their heat capacity stays in part.thermalMass.
-            double totalCoolableKW = 0d;
+            double totalAbsFluxKW = 0d;
             foreach (FuelTank tank in cryoTanks)
             {
                 double q = GetIncomingFlux(skinTemp, tank) * 0.001d;
                 _perTankFlux[tank] = q;
+                totalAbsFluxKW += Math.Abs(q);
+            }
+
+            double totalCoolableKW = 0d;
+            foreach (FuelTank tank in cryoTanks)
+            {
+                double q = _perTankFlux[tank];
+                // The skin temperature is fixed in analytic mode, so there is no exchange to limit
+                if (!analyticalMode && q != 0d)
+                {
+                    // Tanks share the skin heat capacity in proportion to their flux
+                    double skinThermalMass = part.skinThermalMass * Math.Abs(q) / totalAbsFluxKW;
+                    q = LimitFluxToEquilibrium(q, tank, skinTemp, skinThermalMass, deltaTime);
+                    _perTankFlux[tank] = q;
+                }
+
                 if (tank.amount > 0 && q > 0 && tank.internalTemp >= tank.temperature)
                     totalCoolableKW += q;
             }
@@ -536,14 +643,14 @@ namespace RealFuels.Tanks
             currentCoolerCOP = totalInputKW > 0d ? totalLiftKW / totalInputKW : 0d;
 
             // Skin energy balance:
-            //   skin → tanks: -totalAbsorbedQ_kW (net flux absorbed by tanks, after any cooling)
-            //   tanks → skin via cooler: +totalLiftKW (heat pumped out of tanks)
+            //   skin → tanks: -totalAbsorbedQ_kW (heat that stays in the tanks, cooler lift already subtracted)
             //   EC → skin via cooler: +totalInputKW (electrical work turns into heat in the warm end)
+            // Heat lifted by the cooler leaves the skin and is rejected back into it, so it adds nothing.
             // AddSkinThermalFlux takes kW and multiplies by TimeWarp.fixedDeltaTime internally,
             // so passing the rate is correct here. Skipped in analytic mode.
             if (!analyticalMode)
             {
-                double skinFlux = -totalAbsorbedQ_kW + totalLiftKW + totalInputKW;
+                double skinFlux = totalInputKW - totalAbsorbedQ_kW;
                 if (skinFlux != 0d)
                     part.AddSkinThermalFlux(skinFlux);
             }
@@ -734,6 +841,7 @@ namespace RealFuels.Tanks
         public void SetAnalyticTemperature(FlightIntegrator fi, double analyticTemp, double predictedInternalTemp, double predictedSkinTemp)
         {
             analyticSkinTemp = predictedSkinTemp;
+            analyticInternalTemp = predictedInternalTemp;
 
             if (SupportsBoiloff)
             {
@@ -741,17 +849,7 @@ namespace RealFuels.Tanks
 
                 if (fi.timeSinceLastUpdate < double.MaxValue)
                 {
-                    double remainingTime;
-                    if (bgBoiloffLastUpdate > 0d)
-                    {
-                        remainingTime = Math.Max(0d, Planetarium.GetUniversalTime() - bgBoiloffLastUpdate);
-                        bgBoiloffLastUpdate = 0d;
-                    }
-                    else
-                    {
-                        remainingTime = fi.timeSinceLastUpdate;
-                    }
-
+                    double remainingTime = GetUnprocessedTime(fi.timeSinceLastUpdate);
                     if (remainingTime > 0d)
                         ProcessBoiloff(remainingTime, fi.isAnalytical);
                 }
@@ -770,13 +868,10 @@ namespace RealFuels.Tanks
             return Math.Max(analyticSkinTemp, PhysicsGlobals.SpaceTemperature);
         }
 
-        // Return skin temp as the internal temp: the part structure has no meaningful insulation
-        // from the skin surface, so it equilibrates with it. Propellant thermal state is managed
-        // independently via per-tank internalTemp and must not inflate part.thermalMass here.
         public double GetInternalTemperature(out bool lerp)
         {
             lerp = false;
-            return Math.Max(analyticSkinTemp, PhysicsGlobals.SpaceTemperature);
+            return Math.Max(analyticInternalTemp, PhysicsGlobals.SpaceTemperature);
         }
         #endregion
 
@@ -977,6 +1072,7 @@ namespace RealFuels.Tanks
             double totalCoolableKW = ProcessBackgroundHeatLeakage(vesselTemp, cache);
             double liftFrac = ProcessBackgroundCryocooling(availableResources, resourceChangeRequest, elapsed_s, vesselTemp, cache, totalCoolableKW);
             bool anyBoiloff = ApplyBackgroundTankFlux(availableResources, resourceChangeRequest, elapsed_s, vesselTemp, cache, liftFrac);
+            cache.LastUpdateUT = Planetarium.GetUniversalTime();
 
             return anyBoiloff ? Localizer.GetStringByTag("#RF_FuelTankRF_kerbalismtips") : string.Empty;
         }
@@ -1063,11 +1159,16 @@ namespace RealFuels.Tanks
                 double thermalMass = GetTankThermalMass(amount, entry.Density, entry.Hsp);
                 double boilTime = AdvanceTankTemperature(ref cache.InternalTemps[i], entry.BoilingPointK, vesselTemp, thermalMass, Q_kW, elapsed_s);
 
-                if (boilTime > 0d && Q_kW > 0d)
+                if (boilTime > 0d && Q_kW > 0d && amount > 0d)
                 {
                     // Kerbalism applies the rate over the whole step, so scale it by the time spent boiling
-                    double rateKgS = Q_kW / entry.Vsp * (boilTime / elapsed_s);
-                    resourceChangeRequest.Add(new KeyValuePair<string, double>(entry.Name, -rateKgS / entry.Density));
+                    double massRate = Q_kW / entry.Vsp * (boilTime / elapsed_s); // [t/s]
+                    // Kerbalism clamps each resource separately. Without this cap the product could outweigh the propellant that is left.
+                    massRate = Math.Min(massRate, amount * entry.Density / elapsed_s);
+
+                    resourceChangeRequest.Add(new KeyValuePair<string, double>(entry.Name, -massRate / entry.Density));
+                    if (entry.ProductName != null)
+                        resourceChangeRequest.Add(new KeyValuePair<string, double>(entry.ProductName, massRate / entry.ProductDensity));
                     anyRequest = true;
                 }
             }
